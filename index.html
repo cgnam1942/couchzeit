@@ -279,6 +279,7 @@ td.num,th.num{text-align:right;font-family:var(--f-mono);font-variant-numeric:ta
       </div>
     </div>
     <div class="stats" id="stats"></div>
+    <div id="konto"></div>
     <div id="closeBar"></div>
     <div class="scroll" id="view" style="margin-top:16px"></div>
     <div class="entries">
@@ -319,9 +320,15 @@ td.num,th.num{text-align:right;font-family:var(--f-mono);font-variant-numeric:ta
 const $=id=>document.getElementById(id);
 
 let entries=[];
-let settings={closed:{}};
+let settings={closed:{},unit:'week',targets:[]};
+let kontoOpen=false;
 let panelKey='',reopenKey='';
-function normSettings(x){x=x||{};return {closed:(x.closed&&typeof x.closed==='object')?Object.assign({},x.closed):{}}}
+function normSettings(x){
+  x=x||{};
+  const t=(Array.isArray(x.targets)?x.targets:[]).filter(a=>a&&/^\d{4}-\d{2}-\d{2}$/.test(a.from)&&isFinite(a.hours)&&+a.hours>=0).map(a=>({from:a.from,hours:+a.hours}));
+  t.sort((a,b)=>a.from<b.from?-1:a.from>b.from?1:0);
+  return {closed:(x.closed&&typeof x.closed==='object')?Object.assign({},x.closed):{},unit:x.unit==='month'?'month':'week',targets:t};
+}
 let mode='week', anchor=new Date(), editing=null, selDay='', typedOnce=false;
 const store={kind:'local',col:null};
 
@@ -948,6 +955,53 @@ function typeStats(){
     delay+=120;
   });
 }
+/* ---------- Soll und Stundenkonto ---------- */
+function targetFor(ref){const k=dkey(ref);let v=null;settings.targets.forEach(a=>{if(a.from<=k)v=a.hours});return v}
+function periodOf(t){
+  if(settings.unit==='month'){const d=new Date(t),a=new Date(d.getFullYear(),d.getMonth(),1).getTime();return {a,b:new Date(d.getFullYear(),d.getMonth()+1,1).getTime(),ref:a}}
+  const a=weekStart(t);return {a,b:addDays(a,7),ref:addDays(a,3)};
+}
+function kontoSum(now){
+  if(!settings.targets.length||!entries.length)return null;
+  let p=periodOf(Math.min.apply(null,entries.map(e=>e.start))),sum=0;
+  while(p.b<=now){const v=targetFor(p.ref);if(v!=null)sum+=sumRange(p.a,p.b,now)-v*H;p=periodOf(p.b)}
+  return sum;
+}
+const unitWord=()=>settings.unit==='month'?'Monat':'Woche';
+const hNum=v=>String(v).replace('.',',');
+function renderKonto(r,now){
+  const el=$('konto');if(!el)return;
+  const uw=unitWord(),ln=(l,v,c)=>'<div class="line"><span>'+l+'</span><i></i><b'+(c?' class="'+c+'"':'')+'>'+v+'</b></div>';
+  let html='';
+  if(settings.targets.length){
+    const k=kontoSum(now),cp=periodOf(now),cs=targetFor(cp.ref);
+    html+=ln('Stundenkonto',k==null?'–':signedHM(k),k==null?'':(k<0?'neg':'pos'));
+    if(cs!=null)html+=ln((settings.unit==='month'?'Dieser Monat':'Diese Woche'),fmtHM(sumRange(cp.a,cp.b,now))+' von '+hNum(cs)+' h');
+    if(mode===settings.unit){
+      const p=periodOf(r.a),sv=targetFor(p.ref);
+      if(sv!=null&&!(p.a<=now&&now<p.b)){const ist=sumRange(p.a,p.b,now);html+=ln('Soll im Zeitraum',hNum(sv)+' h')+ln('Differenz',signedHM(ist-sv*H),ist-sv*H<0?'neg':'pos')}
+    }
+    html+='<p class="sub" style="margin:2px 0 0">Das Konto zählt abgeschlossene '+(settings.unit==='month'?'Monate':'Wochen')+'. Auch '+(settings.unit==='month'?'Monate':'Wochen')+' ohne Einträge zählen mit dem Soll.</p>';
+  }else{
+    html+='<p class="sub" style="margin:6px 0 0">Lege ein Soll fest, dann zeigt Couchzeit dein Plus oder Minus an.</p>';
+  }
+  html+='<div style="margin-top:8px"><button class="btn small" type="button" data-ktoggle="1">'+(settings.targets.length?'Soll ändern':'Soll festlegen')+'</button></div>';
+  if(kontoOpen){
+    const locked=settings.targets.length>0,td=dkey(now);
+    html+='<div class="panel"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px">'+
+      '<div class="field"><label for="kUnit">Einheit</label><select id="kUnit"'+(locked?' disabled':'')+'><option value="week"'+(settings.unit==='week'?' selected':'')+'>pro Woche</option><option value="month"'+(settings.unit==='month'?' selected':'')+'>pro Monat</option></select></div>'+
+      '<div class="field"><label for="kHours">Stunden</label><input id="kHours" type="number" min="0" max="744" step="0.25" inputmode="decimal" placeholder="z. B. 10"></div>'+
+      '<div class="field"><label for="kFrom">Gilt ab</label><input id="kFrom" type="date" value="'+td+'"></div></div>'+
+      '<div class="warnbox" id="kErr" hidden style="margin-top:8px"></div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn primary" style="width:auto;font-size:15px;padding:9px 16px" type="button" data-ksave="1">Speichern</button><button class="btn" type="button" data-ktoggle="1">Schließen</button></div>'+
+      '<p class="sub" style="margin:10px 0 0">Das Soll gilt ab dem Datum. Frühere '+(settings.unit==='month'?'Monate':'Wochen')+' behalten ihr altes Soll.'+(locked?' Die Einheit lässt sich nur ändern, wenn du zuerst alle Einträge unten entfernst.':'')+'</p>';
+    if(settings.targets.length){
+      html+='<div style="margin-top:8px">'+settings.targets.map((a,i)=>{const p=a.from.split('-').map(Number);return '<div class="line" style="align-items:center"><span style="text-transform:none;letter-spacing:0;font-family:var(--f-body);font-size:14px;color:var(--ink)">ab '+new Date(p[0],p[1]-1,p[2]).toLocaleDateString('de-DE')+': '+hNum(a.hours)+' h pro '+uw+'</span><i></i><button class="btn small" type="button" data-kdel="'+i+'">Entfernen</button></div>'}).join('')+'</div>';
+    }
+    html+='</div>';
+  }
+  el.innerHTML=html;
+}
 function renderRange(){
   const r=range(),now=Date.now();
   $('rangeLabel').textContent=r.label;
@@ -965,7 +1019,7 @@ function renderRange(){
     '<div class="fl"><span>Stelle</span><b>Hochschulambulanz</b></div>'+
     (ck?'<div class="stamp" aria-label="Monat abgeschlossen">Abgeschlossen<small>'+new Date(ck.at).toLocaleDateString('de-DE')+'</small></div>':'');
   $('view').innerHTML=mode==='week'?weekChart(r):monthGrid(r);
-  renderCloseBar(r);renderBanner();
+  renderKonto(r,now);renderCloseBar(r);renderBanner();
 }
 function selTs(r){
   if(!selDay)return null;
@@ -1107,6 +1161,20 @@ function init(){
   $('view').addEventListener('keydown',ev=>{if(ev.key!=='Enter'&&ev.key!==' ')return;const d=ev.target.closest('[data-day]');if(d){ev.preventDefault();pickDay(d.getAttribute('data-day'))}});
   $('listTitle').addEventListener('click',ev=>{if(ev.target.closest('[data-allday]')){selDay='';renderRange();renderList()}});
   $('csvBtn').onclick=exportCsv;$('copyBtn').onclick=copyTable;
+  $('konto').addEventListener('click',ev=>{
+    const b=ev.target.closest('[data-ktoggle],[data-ksave],[data-kdel]');if(!b)return;
+    if(b.hasAttribute('data-ktoggle')){kontoOpen=!kontoOpen;renderRange();return}
+    if(b.hasAttribute('data-kdel')){settings.targets.splice(+b.getAttribute('data-kdel'),1);persistSettings();renderRange();toast('Soll entfernt');return}
+    const err=$('kErr'),v=parseFloat(String($('kHours').value).replace(',','.')),from=$('kFrom').value,unit=settings.targets.length?settings.unit:$('kUnit').value;
+    const max=unit==='month'?744:168;
+    if(!isFinite(v)||v<0||v>max){err.textContent='Gib die Stunden als Zahl zwischen 0 und '+max+' ein.';err.hidden=false;return}
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(from)){err.textContent='Wähle ein Datum, ab dem das Soll gilt.';err.hidden=false;return}
+    settings.unit=unit;
+    settings.targets=settings.targets.filter(a=>a.from!==from);
+    settings.targets.push({from,hours:v});
+    settings.targets.sort((a,b2)=>a.from<b2.from?-1:a.from>b2.from?1:0);
+    persistSettings();renderRange();toast('Soll gespeichert');
+  });
   document.addEventListener('click',ev=>{
     const t=ev.target.closest('[data-goto],[data-close],[data-confirm-close],[data-cancel-close],[data-reopen]');if(!t)return;
     if(t.hasAttribute('data-goto')){const k=t.getAttribute('data-goto');mode='month';selDay='';anchor=new Date(+k.slice(0,4),+k.slice(5,7)-1,1);panelKey=k;renderRange();renderList();return}
